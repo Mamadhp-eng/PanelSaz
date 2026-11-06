@@ -12,7 +12,7 @@ NC="\033[0m"
 # ==========================================
 # Variables
 # ==========================================
-VERSION="2.2"
+VERSION="2.5"
 WORK_DIR="/root/client_bot"
 SERVICE_NAME="client_bot"
 FILE_NAME="client_bot" # نام دقیق فایل باینری آپلود شده در گیت‌هاب
