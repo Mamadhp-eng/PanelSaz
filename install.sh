@@ -12,12 +12,12 @@ NC="\033[0m"
 # ==========================================
 # Variables
 # ==========================================
-VERSION="2.5"
+VERSION="2.6"
 WORK_DIR="/root/client_bot"
 SERVICE_NAME="client_bot"
-FILE_NAME="client_bot.bin" # نام دقیق فایل باینری آپلود شده در گیت‌هاب
+FILE_NAME="client_bot.bin"
 
-# لینک دانلود مستقیم همیشه آخرین نسخه از بخش Releases گیت‌هاب شما را می‌گیرد
+# لینک دانلود مستقیم آخرین نسخه از بخش Releases گیتهاب
 DOWNLOAD_URL="https://github.com/Mamadhp-eng/PanelSaz/releases/latest/download/$FILE_NAME"
 
 # ==========================================
@@ -41,6 +41,81 @@ function print_header() {
     echo -e " ✈️ Telegram: t.me/muhammad_hoseinpour"
     echo -e " 🔗 GitHub: github.com/Mamadhp-eng/PanelSaz"
     echo -e "${CYAN}=================================================${NC}"
+}
+
+# ==========================================
+# Helper: Stop All Bot Processes & Clean Nuitka Cache
+# ==========================================
+function force_stop_bot_processes() {
+    systemctl stop ${SERVICE_NAME} 2>/dev/null
+    pkill -9 -f "${WORK_DIR}/${FILE_NAME}" 2>/dev/null
+    pkill -9 -f "${FILE_NAME}" 2>/dev/null
+    pkill -9 -f "/tmp/onefile_" 2>/dev/null
+    pkill -9 -f "${WORK_DIR}/bot.py" 2>/dev/null
+    rm -rf /tmp/onefile_* 2>/dev/null
+    sleep 1
+}
+
+# ==========================================
+# Helper: Write/Update Systemd Service File
+# ==========================================
+function write_systemd_service() {
+    cat <<EOF > /etc/systemd/system/${SERVICE_NAME}.service
+[Unit]
+Description=PanelSaz Client Bot
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=${WORK_DIR}
+ExecStart=${WORK_DIR}/${FILE_NAME}
+KillMode=control-group
+KillSignal=SIGKILL
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload
+    systemctl enable ${SERVICE_NAME} >/dev/null 2>&1
+}
+
+# ==========================================
+# Helper: Download Binary with Cache-Busting & Size Check
+# ==========================================
+function download_latest_binary() {
+    local TMP_FILE="${WORK_DIR}/${FILE_NAME}.download"
+    rm -f "$TMP_FILE"
+
+    echo -e "${YELLOW}Downloading latest binary from GitHub Releases (Cache-Busted)...${NC}"
+    curl -fL \
+      -H "Cache-Control: no-cache, no-store, must-revalidate" \
+      -H "Pragma: no-cache" \
+      "${DOWNLOAD_URL}?t=$(date +%s)" \
+      -o "$TMP_FILE"
+
+    if [ ! -f "$TMP_FILE" ]; then
+        echo -e "${RED}❌ Download failed! Please check your internet or GitHub Releases.${NC}"
+        return 1
+    fi
+
+    local FILE_SIZE
+    FILE_SIZE=$(stat -c%s "$TMP_FILE" 2>/dev/null || wc -c < "$TMP_FILE")
+    if [ "$FILE_SIZE" -lt 1000000 ]; then
+        echo -e "${RED}❌ Downloaded file is too small (${FILE_SIZE} bytes)! Check GitHub Release asset link.${NC}"
+        rm -f "$TMP_FILE"
+        return 1
+    fi
+
+    mv -f "$TMP_FILE" "${WORK_DIR}/${FILE_NAME}"
+    chmod +x "${WORK_DIR}/${FILE_NAME}"
+
+    local FILE_HASH
+    FILE_HASH=$(sha256sum "${WORK_DIR}/${FILE_NAME}" | awk '{print substr($1,1,12)}')
+    echo -e "${GREEN}✔️ Binary verified! Size: $((FILE_SIZE / 1024 / 1024)) MB | SHA256: ${FILE_HASH}${NC}"
+    return 0
 }
 
 # ==========================================
@@ -72,7 +147,6 @@ function install_bot() {
     print_header
     echo -e "${CYAN}--- Installing Client Bot ---${NC}"
     
-    # Get Valid Bot Token
     while true; do
         read -p "👉 Enter your Bot Token (e.g., 123456:ABC-DEF): " BOT_TOKEN
         if [[ "$BOT_TOKEN" =~ ^[0-9]+:[a-zA-Z0-9_-]+$ ]]; then
@@ -82,7 +156,6 @@ function install_bot() {
         fi
     done
 
-    # Get Valid Admin ID
     while true; do
         read -p "👉 Enter your numeric Telegram User ID (e.g., 123456789): " ADMIN_ID
         if [[ "$ADMIN_ID" =~ ^[0-9]+$ ]]; then
@@ -92,24 +165,17 @@ function install_bot() {
         fi
     done
 
-    mkdir -p $WORK_DIR
-    cd $WORK_DIR
+    force_stop_bot_processes
+    mkdir -p "$WORK_DIR"
+    cd "$WORK_DIR" || exit 1
     
     echo -e "${YELLOW}Installing basic system utilities...${NC}"
     apt update -y
-    apt install curl wget unzip sqlite3 -y
+    apt install curl wget unzip sqlite3 psmisc -y
     
-    echo -e "${YELLOW}Downloading binary bot file from GitHub Releases...${NC}"
-    curl -L "$DOWNLOAD_URL" -o $FILE_NAME
-    
-    # بررسی موفقیت آمیز بودن دانلود
-    if [ ! -f "$FILE_NAME" ]; then
-        echo -e "${RED}❌ Download failed! Please check GitHub releases.${NC}"
+    if ! download_latest_binary; then
         exit 1
     fi
-    
-    # دادن پرمیشن اجرایی به باینری دانلود شده
-    chmod +x $FILE_NAME
 
     echo -e "${YELLOW}Generating Initial Config...${NC}"
     cat <<EOF > config.json
@@ -123,12 +189,11 @@ function install_bot() {
     "card_number": "",
     "card_holder": "",
     "auto_backup_hours": 0,
-    "github_url": "https://github.com/Mamadhp-eng/PanelSaz",
     "test_is_active": true,
-    "test_volume_gb": 1,
+    "test_volume_mb": 1024,
     "test_days": 1,
     "test_limit_per_user": 1,
-    "test_group_id": 2,
+    "test_group_id": "2",
     "min_deposit": 50000,
     "payg_price_per_gb": 3000,
     "fixed_price_per_gb": 3000,
@@ -137,10 +202,10 @@ function install_bot() {
     "faq_text": "",
     "force_channel": "",
     "license_key": "",
+    "auto_card_port": 8082,
     "btn_buy_panel": "🛒 خرید پنل نمایندگی 🛒",
     "btn_wallet": "👤 کیف پول",
     "btn_my_services": "🌐 سرویس‌های من",
-    "btn_buy_license": "🔑 خرید لایسنس ربات",
     "btn_test_config": "🎁 دریافت کانفیگ تست",
     "btn_faq": "❓ سوالات متداول",
     "btn_support": "🎧 ارتباط با پشتیبانی",
@@ -151,24 +216,7 @@ function install_bot() {
 EOF
 
     echo -e "${YELLOW}Creating background service (Systemd)...${NC}"
-    cat <<EOF > /etc/systemd/system/${SERVICE_NAME}.service
-[Unit]
-Description=PanelSaz Client Bot
-After=network.target
-
-[Service]
-User=root
-WorkingDirectory=${WORK_DIR}
-ExecStart=${WORK_DIR}/${FILE_NAME}
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-    systemctl daemon-reload
-    systemctl enable ${SERVICE_NAME}
+    write_systemd_service
     systemctl start ${SERVICE_NAME}
     
     echo -e "${GREEN}✅ Installation completed successfully!${NC}"
@@ -192,22 +240,30 @@ function update_bot() {
 
     echo -e "${CYAN}--- Updating Client Bot ---${NC}"
     if [ -d "$WORK_DIR" ]; then
-        cd $WORK_DIR
-        echo -e "${YELLOW}Stopping bot service...${NC}"
-        systemctl stop ${SERVICE_NAME} 2>/dev/null
-        
-        echo -e "${YELLOW}Fetching latest binary...${NC}"
-        rm -f $FILE_NAME
-        curl -L "$DOWNLOAD_URL" -o $FILE_NAME
-        chmod +x $FILE_NAME
+        cd "$WORK_DIR" || exit 1
 
-        echo -e "${YELLOW}Restarting bot...${NC}"
-        systemctl daemon-reload
-        systemctl start ${SERVICE_NAME}
+        echo -e "${YELLOW}Stopping bot service & cleaning old processes...${NC}"
+        force_stop_bot_processes
+
+        if ! download_latest_binary; then
+            echo -e "${RED}❌ Update aborted because download failed. Starting previous binary...${NC}"
+            systemctl start ${SERVICE_NAME} 2>/dev/null
+            read -p "Press Enter to return to the main menu..."
+            show_menu
+            return
+        fi
+
+        # حذف فایل‌های سورس قدیمی در صورت وجود از نسخه‌های قبل
+        rm -f "${WORK_DIR}/bot.py" "${WORK_DIR}/client_bot.py" 2>/dev/null
+
+        echo -e "${YELLOW}Updating systemd service definition & restarting bot...${NC}"
+        write_systemd_service
+        systemctl restart ${SERVICE_NAME}
         
-        echo -e "${GREEN}✅ Bot updated successfully!${NC}"
+        echo -e "${GREEN}✅ Bot updated and restarted successfully!${NC}"
+        echo -e "${CYAN}💡 Send /start in Telegram to refresh your bot menu.${NC}"
     else
-        echo -e "${RED}❌ Bot is not installed!${NC}"
+        echo -e "${RED}❌ Bot is not installed in ${WORK_DIR}!${NC}"
     fi
     echo ""; read -p "Press Enter to return to the main menu..."
     show_menu
@@ -215,7 +271,7 @@ function update_bot() {
 
 function stop_bot() {
     echo -e "${CYAN}--- Stopping Client Bot ---${NC}"
-    systemctl stop ${SERVICE_NAME} 2>/dev/null
+    force_stop_bot_processes
     echo -e "${GREEN}✅ Bot stopped.${NC}"
     echo ""; read -p "Press Enter to return..."
     show_menu
@@ -223,7 +279,8 @@ function stop_bot() {
 
 function restart_bot() {
     echo -e "${CYAN}--- Restarting Client Bot ---${NC}"
-    systemctl restart ${SERVICE_NAME} 2>/dev/null
+    force_stop_bot_processes
+    systemctl start ${SERVICE_NAME} 2>/dev/null
     echo -e "${GREEN}✅ Bot restarted.${NC}"
     echo ""; read -p "Press Enter to return..."
     show_menu
@@ -235,11 +292,11 @@ function uninstall_bot() {
     read confirm
     if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
         echo -e "${YELLOW}Removing service and files...${NC}"
-        systemctl stop ${SERVICE_NAME} 2>/dev/null
+        force_stop_bot_processes
         systemctl disable ${SERVICE_NAME} 2>/dev/null
         rm -f /etc/systemd/system/${SERVICE_NAME}.service
         systemctl daemon-reload
-        rm -rf $WORK_DIR
+        rm -rf "$WORK_DIR"
         echo -e "${GREEN}✅ Bot and all its files have been permanently deleted.${NC}"
     else
         echo -e "${GREEN}Operation canceled.${NC}"
