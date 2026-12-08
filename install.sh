@@ -12,7 +12,7 @@ NC="\033[0m"
 # ==========================================
 # Variables
 # ==========================================
-VERSION="2.6"
+VERSION="3.5.0"
 WORK_DIR="/root/client_bot"
 SERVICE_NAME="client_bot"
 FILE_NAME="client_bot.bin"
